@@ -78,9 +78,9 @@ html{font-size:clamp(11px, calc(100vw * 16 / 390), 24px)}
 }
 
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html{background-color:var(--bg)}
 html,body{
   min-height:100%;
-  background:var(--bg);
   color:var(--txt);
   font-family:var(--sans);
   font-weight:600;
@@ -95,8 +95,7 @@ body{
   overscroll-behavior:none;
   -webkit-user-select:none;
   user-select:none;
-  background-color:var(--bg);
-  position:relative;
+  background:transparent; /* 배경 층이 가려지지 않게 */
 }
 /* 배경은 화면에 고정된 별도 층에 그려서, 아무리 스크롤해도 끊기지 않고 이어짐
    (아이폰은 background-attachment:fixed를 지원하지 않아 이 방식 사용) */
