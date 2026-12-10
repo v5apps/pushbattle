@@ -79,7 +79,7 @@ html{font-size:clamp(11px, calc(100vw * 16 / 390), 24px)}
 
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 html,body{
-  height:100%;
+  min-height:100%;
   background:var(--bg);
   color:var(--txt);
   font-family:var(--sans);
@@ -96,6 +96,17 @@ body{
   -webkit-user-select:none;
   user-select:none;
   background-color:var(--bg);
+  position:relative;
+}
+/* 배경은 화면에 고정된 별도 층에 그려서, 아무리 스크롤해도 끊기지 않고 이어짐
+   (아이폰은 background-attachment:fixed를 지원하지 않아 이 방식 사용) */
+body::before{
+  content:"";
+  position:fixed;
+  inset:0;
+  z-index:-1;
+  pointer-events:none;
+  background-color:var(--bg);
   background-image:
     radial-gradient(circle at 15% -10%, rgba(245,183,0,0.13) 0%, transparent 45%),
     radial-gradient(circle at 85% 5%, rgba(255,42,75,0.10) 0%, transparent 45%),
@@ -103,7 +114,6 @@ body{
     linear-gradient(rgba(255,255,255,0.018) 1px, transparent 1px),
     linear-gradient(90deg, rgba(255,255,255,0.018) 1px, transparent 1px);
   background-size:100% 100%, 100% 100%, 100% 100%, 2rem 2rem, 2rem 2rem;
-  background-attachment:fixed;
 }
 input{-webkit-user-select:text;user-select:text}
 
@@ -744,6 +754,8 @@ body:not(.admin) .gbottom{background:none;border:none;backdrop-filter:none;paddi
 body:not(.admin) [data-open-settings]{display:none}
 .tl{display:flex;align-items:center;min-width:0}
 .tl .status-pill{font-size:0.75rem;white-space:nowrap}
+.back-title{display:flex;align-items:center;gap:0.75rem;min-width:0}
+.page-title{font-family:var(--sans);font-size:1.5rem;font-weight:900;letter-spacing:-0.02em;color:var(--txt);white-space:nowrap}
 .hide{display:none!important}
 </style>
 </head>
@@ -893,8 +905,10 @@ body:not(.admin) [data-open-settings]{display:none}
 <!-- ===== 랭킹 ===== -->
 <section id="ranking" class="screen">
   <div class="topbar">
-    <button id="rankBack" class="icon" aria-label="뒤로"><svg class="ico"><use href="#i-back"/></svg></button>
-    <b>랭킹</b>
+    <div class="back-title">
+      <button id="rankBack" class="icon" aria-label="뒤로"><svg class="ico"><use href="#i-back"/></svg></button>
+      <h2 class="page-title">랭킹</h2>
+    </div>
     <div class="tr">
       <span class="onl"></span>
       <button id="rankRefresh" class="icon" aria-label="새로고침"><svg class="ico"><use href="#i-refresh"/></svg></button>
@@ -912,8 +926,10 @@ body:not(.admin) [data-open-settings]{display:none}
 <!-- ===== 로비 ===== -->
 <section id="lobby" class="screen">
   <div class="topbar">
-    <button id="leaveBtn" class="icon" aria-label="나가기"><svg class="ico"><use href="#i-back"/></svg></button>
-    <b>대기실</b>
+    <div class="back-title">
+      <button id="leaveBtn" class="icon" aria-label="나가기"><svg class="ico"><use href="#i-back"/></svg></button>
+      <h2 class="page-title">대기실</h2>
+    </div>
     <div class="tr">
       <span class="onl"></span>
       <button class="icon" data-open-settings aria-label="설정"><svg class="ico"><use href="#i-gear"/></svg></button>
@@ -1303,11 +1319,33 @@ function onArea(area, now) {
   }
   const r = area / G.baseline;
   curRatio = r; G.lastRatio = r;
+  // 얼굴이 다시 잡힌 직후 몇 프레임은 크기가 불안정하므로 판정하지 않음
+  if (smoothBuf.length < 5) { drawMeter(); return; }
   stepRep(r, now);
   drawMeter();
 }
+// 진행 중인 1회를 무효로 하고, 팔을 편 자세(꼭대기)부터 다시 시작해야 셀 수 있게 함
+function voidCycle(msg) {
+  const active = G.leftTopAt || G.repState === 'down';
+  G.repState = 'up'; G.leftTopAt = 0; G.peak = 0; G.downSince = 0; G.topSince = 0;
+  G.cycleCenter = null; G.maxDrift = 0;
+  G.needTop = true;
+  if (active && msg) coach(msg);
+}
 function stepRep(r, now) {
   const holdMs = cfg.hold * 1000;
+  // 화면을 벗어났다 돌아온 뒤에는 먼저 팔을 편 자세(기준 크기)로 돌아와야 함
+  if (G.needTop) {
+    if (r <= cfg.up) { if (!G.topSince) G.topSince = now; if (now - G.topSince >= holdMs) { G.needTop = false; G.topSince = 0; } }
+    else G.topSince = 0;
+    return;
+  }
+  // 1회 동안 얼굴 위치가 크게 벗어나면 무효 (얼굴을 화면 밖으로 빼는 꼼수 방지)
+  if (G.leftTopAt && lastCenter) {
+    if (!G.cycleCenter) G.cycleCenter = lastCenter;
+    G.maxDrift = Math.max(G.maxDrift || 0, Math.hypot(lastCenter[0] - G.cycleCenter[0], lastCenter[1] - G.cycleCenter[1]));
+    if (G.maxDrift > 0.3) { voidCycle('얼굴이 너무 움직였어요 — 무효'); return; }
+  }
   if (G.repState === 'up') {
     if (r > cfg.up) { if (!G.leftTopAt) G.leftTopAt = now; G.peak = Math.max(G.peak, r); }
     if (r >= cfg.down) {
@@ -1316,7 +1354,7 @@ function stepRep(r, now) {
     } else G.downSince = 0;
     if (r <= cfg.up) {
       if (G.leftTopAt && G.peak >= cfg.up + (cfg.down - cfg.up) * 0.5) coach('더 깊게 내려가세요!');
-      G.leftTopAt = 0; G.peak = 0; G.downSince = 0;
+      G.leftTopAt = 0; G.peak = 0; G.downSince = 0; G.cycleCenter = null; G.maxDrift = 0;
       if (r < 0.85) G.baseline = G.baseline * 0.97 + G.baseline * r * 0.03;
     }
   } else {
@@ -1332,7 +1370,7 @@ function stepRep(r, now) {
           if (G.shakeStrikes % 3 === 0) showBanner('폰을 바닥에 내려놓으세요', 'var(--op)', true);
         }
         else if (now - G.lastRepAt >= 400) { G.lastRepAt = now; addRep(); }
-        G.leftTopAt = 0; G.peak = 0; G.downSince = 0; G.topSince = 0;
+        G.leftTopAt = 0; G.peak = 0; G.downSince = 0; G.topSince = 0; G.cycleCenter = null; G.maxDrift = 0;
       }
     } else G.topSince = 0;
   }
@@ -1348,10 +1386,8 @@ function onNoFace(now) {
   curRatio = null;
   if (G && G.phase === 'play' && !G.myDone && faceLostAt) {
     const lost = now - faceLostAt;
-    if (G.repState === 'up' && G.leftTopAt && (G.lastRatio || 0) >= cfg.down * 0.8 && lost > 150) {
-      G.repState = 'down'; G.topSince = 0;
-    }
-    if (lost > 3000) { G.repState = 'up'; G.leftTopAt = 0; G.peak = 0; G.downSince = 0; G.topSince = 0; }
+    // 얼굴이 0.25초 넘게 사라지면 진행 중이던 1회는 무효 (사라졌다 나타나는 걸로 세지 않음)
+    if (lost > 250 && !G.needTop) voidCycle('얼굴이 화면을 벗어났어요 — 무효');
   }
   drawMeter();
 }
