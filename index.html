@@ -538,7 +538,9 @@ input::placeholder{color:var(--mut);font-weight:500;letter-spacing:-0.015em;font
 .overlay.show{display:flex}
 .cdnum{
   font-family:var(--disp);font-weight:900;font-style:italic;
-  font-size:min(46vw,13.75rem);line-height:1;
+  font-size:min(46vw,13.75rem);line-height:1.1;
+  white-space:nowrap;max-width:100vw;
+  padding:0 0.18em 0 0.08em; /* 기울어진 글자 오른쪽 끝이 잘리지 않게 */
   background:var(--me-grad);
   -webkit-background-clip:text;-webkit-text-fill-color:transparent;
   filter:drop-shadow(0 0.75rem 2.25rem var(--me-glow));
@@ -732,6 +734,16 @@ input[type=range]{width:100%;accent-color:var(--me);height:1.625rem;cursor:point
 .rme-v span{font-size:0.8125rem;color:var(--txt-sub);margin-left:0.1875rem}
 .stat-total{margin-top:0.625rem;display:flex;justify-content:center;gap:0.875rem;font-size:0.7812rem;color:var(--txt-sub);font-weight:700}
 .stat-total b{font-family:var(--num);color:var(--txt);font-size:0.875rem}
+h1.logo .b,h1.logo .r{padding-right:0.1em}
+.rtitle{padding:0 0.14em;white-space:nowrap}
+.banner.big{padding:0 0.14em}
+/* 대결 화면: 카메라 화면·얼굴 배율 숨김 (관리자만 보임) */
+body:not(.admin) #gameCam,body:not(.admin) .meter .mtxt,body:not(.admin) .meter .mbar{display:none}
+body:not(.admin) .gbottom{background:none;border:none;backdrop-filter:none;padding:0}
+/* 설정(판정 기준)은 관리자만 */
+body:not(.admin) [data-open-settings]{display:none}
+.tl{display:flex;align-items:center;min-width:0}
+.tl .status-pill{font-size:0.75rem;white-space:nowrap}
 .hide{display:none!important}
 </style>
 </head>
@@ -818,7 +830,7 @@ input[type=range]{width:100%;accent-color:var(--me);height:1.625rem;cursor:point
 <!-- ===== 홈 ===== -->
 <section id="home" class="screen active">
   <div class="topbar">
-    <span></span>
+    <div class="tl"><div id="permOk" class="status-pill hide"><span class="status-dot"></span><span>비전 카메라 준비 완료</span></div></div>
     <div class="tr">
       <span class="onl"></span>
       <button class="icon" data-open-settings aria-label="설정"><svg class="ico"><use href="#i-gear"/></svg></button>
@@ -837,7 +849,6 @@ input[type=range]{width:100%;accent-color:var(--me);height:1.625rem;cursor:point
     <p id="permTxt" class="hint" style="text-align:left"></p>
     <button id="permBtn" class="btn blue" style="margin-top:0.75rem"><svg class="ico"><use href="#i-cam"/></svg><span>카메라 허용하기</span></button>
   </div>
-  <div id="permOk" class="status-pill hide"><span class="status-dot"></span><span>비전 카메라 준비 완료</span></div>
   <div id="loginCard" class="card">
     <h3>플레이어 입장</h3>
     <label class="f">닉네임</label>
@@ -1073,8 +1084,32 @@ document.addEventListener('wheel', e => { if (e.ctrlKey) e.preventDefault(); }, 
 document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && ['+', '-', '=', '0'].includes(e.key)) e.preventDefault(); });
 
 const DEF_CFG = { down: 2.0, up: 1.15, minRep: 0.6, hold: 0.12 };
-const cfg = Object.assign({}, DEF_CFG, LS.get('pb_cfg2', {}));
-const saveCfg = () => LS.set('pb_cfg2', cfg);
+// 판정 기준은 서버에 하나만 저장 → 모든 사용자에게 똑같이 적용, '관리자'만 바꿀 수 있음
+const ADMIN_NAME = '관리자';
+const isAdmin = () => S.user === ADMIN_NAME;
+const cfg = Object.assign({}, DEF_CFG, LS.get('pb_cfg_global', {}));
+let cfgSaveT = null;
+function saveCfg() {
+  if (!isAdmin()) return;
+  LS.set('pb_cfg_global', cfg);
+  clearTimeout(cfgSaveT);
+  cfgSaveT = setTimeout(async () => {
+    try {
+      const r = await rpc('pb_set_config', { p_name: S.user, p_token: tokenFor(S.user), p_cfg: { ...cfg } });
+      toast(r && r.ok ? '판정 기준을 모든 사용자에게 적용했어요' : '저장 실패: 관리자 인증을 확인하세요');
+    } catch (e) { toast(String(e.message || e).includes('pb_set_config') ? 'Supabase에 새 SQL을 먼저 실행해주세요' : '판정 기준 저장 실패 (네트워크)'); }
+  }, 600);
+}
+async function loadGlobalCfg() {
+  try {
+    const c = await rpc('pb_get_config', {});
+    if (c && typeof c === 'object') {
+      for (const k of Object.keys(DEF_CFG)) if (typeof c[k] === 'number') cfg[k] = c[k];
+      LS.set('pb_cfg_global', cfg);
+      lastMeterKey = '';
+    }
+  } catch {}
+}
 
 let toastT;
 function toast(msg, ms = 2200) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms); }
@@ -1191,11 +1226,16 @@ function detectLoop() {
   if (best) {
     if (!faceVisible) faceVisible = true;
     faceLostAt = 0;
+    // 화면 속 얼굴이 한 프레임에 크게 튀면 폰이 흔들린 것으로 봄 (센서 없는 기기 대비)
+    const cx = (best.b.originX + best.b.width / 2) / vw, cy = (best.b.originY + best.b.height / 2) / vh;
+    if (lastCenter && Math.hypot(cx - lastCenter[0], cy - lastCenter[1]) > 0.12) markShake();
+    lastCenter = [cx, cy];
     smoothBuf.push(best.a / (vw * vh));
     if (smoothBuf.length > 5) smoothBuf.shift();
     onArea(smoothBuf.reduce((x, y) => x + y, 0) / smoothBuf.length, now);
   } else {
     if (faceVisible) { faceVisible = false; faceLostAt = now; }
+    lastCenter = null;
     smoothBuf.length = 0;
     onNoFace(now);
   }
@@ -1210,6 +1250,43 @@ function updateFaceUI() {
   const lostLong = !faceVisible && faceLostAt && Date.now() - faceLostAt > 300;
   setL($('#noFace'), !!(playing && lostLong));
 }
+
+// ================= 흔들기 방지 =================
+// 폰은 바닥에 가만히 있어야 함. 동작 센서로 흔들림을 감지하고,
+// 흔들린 시간과 겹치는 1회는 세지 않음.
+let lastShakeAt = 0, lastCenter = null, motionAsked = false;
+const SHAKE_ACC = 1.5;    // m/s² (중력 제외 가속도)
+const SHAKE_ROT = 30;     // °/s (회전 속도)
+function markShake() { lastShakeAt = Date.now(); }
+const shakenSince = t => lastShakeAt && lastShakeAt >= t - 300;
+let gLP = null;
+window.addEventListener('devicemotion', e => {
+  let ax, ay, az;
+  if (e.acceleration && e.acceleration.x != null) ({ x: ax, y: ay, z: az } = e.acceleration);
+  else if (e.accelerationIncludingGravity && e.accelerationIncludingGravity.x != null) {
+    const g = e.accelerationIncludingGravity;
+    gLP = gLP ? { x: gLP.x * 0.9 + g.x * 0.1, y: gLP.y * 0.9 + g.y * 0.1, z: gLP.z * 0.9 + g.z * 0.1 } : { x: g.x, y: g.y, z: g.z };
+    ax = g.x - gLP.x; ay = g.y - gLP.y; az = g.z - gLP.z;
+  } else return;
+  const acc = Math.hypot(ax, ay, az);
+  const r = e.rotationRate || {};
+  const rot = Math.hypot(r.alpha || 0, r.beta || 0, r.gamma || 0);
+  if (acc > SHAKE_ACC || rot > SHAKE_ROT) markShake();
+});
+// 아이폰은 동작 센서 권한이 필요 → 버튼을 누를 때 한 번만 요청
+async function ensureMotion() {
+  if (motionAsked) return; motionAsked = true;
+  try {
+    if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+      const r = await DeviceMotionEvent.requestPermission();
+      const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      if (r === 'denied' && ios) toast('동작 센서가 꺼져 있어요. 흔들기 감지는 카메라로만 해요', 3000);
+    }
+  } catch {}
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('#readyBtn,#startBtn,#quickBtn,#pStartBtn,#createBtn,#joinBtn,#soloBtn,#rematchBtn,#loginBtn')) ensureMotion();
+}, true);
 
 // ================= 개수 세기 =================
 function onArea(area, now) {
@@ -1249,6 +1326,11 @@ function stepRep(r, now) {
         const dur = G.topSince - (G.leftTopAt || G.topSince);
         G.repState = 'up';
         if (dur < cfg.minRep * 1000) coach('너무 빨라요');
+        else if (shakenSince(G.leftTopAt || now - 1500)) {
+          G.shakeStrikes = (G.shakeStrikes || 0) + 1;
+          coach('폰이 움직였어요 — 무효');
+          if (G.shakeStrikes % 3 === 0) showBanner('폰을 바닥에 내려놓으세요', 'var(--op)', true);
+        }
         else if (now - G.lastRepAt >= 400) { G.lastRepAt = now; addRep(); }
         G.leftTopAt = 0; G.peak = 0; G.downSince = 0; G.topSince = 0;
       }
@@ -1519,6 +1601,7 @@ function onStart(p) {
   newGame(p);
 }
 function newGame(p) {
+  loadGlobalCfg(); // 판 시작마다 최신 판정 기준 받아오기
   const startLocal = p.startAt - S.offset;
   const ps = {};
   for (const x of p.players) if (x.id !== myId) ps[x.id] = { name: x.name, count: 0, done: false, elapsed: 0, absentSince: 0 };
@@ -1548,7 +1631,8 @@ function newGame(p) {
   $('#banner').textContent = ''; $('#banner').className = 'banner';
   $('#timer').textContent = G.mode === 'timed' ? fmt(G.secs * 1000) : '0:00';
   renderScores(); drawMeter();
-  show('game'); moveCam('#gameCam');
+  show('game'); moveCam(isAdmin() ? '#gameCam' : '#camPark');
+  $('.gbottom').classList.toggle('hide', !isAdmin() && G.mode !== 'endless');
   openL($('#cdOverlay'));
   requestWakeLock();
 }
@@ -1570,12 +1654,16 @@ function standings() {
   arr.forEach((x, i) => x.rank = i > 0 && x.count === arr[i - 1].count ? arr[i - 1].rank : i + 1);
   return arr;
 }
+function fitCd(label) {
+  const v = Math.min(46, 84 / (Math.max(1, label.length) * 0.72));
+  $('#cdNum').style.fontSize = `min(${v.toFixed(1)}vw, ${(13.75 * v / 46).toFixed(2)}rem)`;
+}
 function startPlay() {
   G.phase = 'play';
   if (G.calib.length >= 5) G.baseline = median(G.calib);
   else { G.baseline = null; toast('보정이 안 됐어요. 팔을 편 채로 얼굴을 보여주세요', 3000); }
   G.repState = 'up';
-  $('#cdNum').textContent = 'GO!';
+  $('#cdNum').textContent = 'GO!'; fitCd('GO!');
   { const cn = $('#cdNum'); cn.classList.remove('slam'); void cn.offsetWidth; cn.classList.add('slam'); }
   setTimeout(() => closeL($('#cdOverlay')), 500);
 }
@@ -1591,7 +1679,7 @@ function tick() {
     if (t <= 0) { startPlay(); return; }
     if (label !== G.lastCd) {
       G.lastCd = label;
-      $('#cdNum').textContent = label;
+      $('#cdNum').textContent = label; fitCd(label);
       const cn = $('#cdNum'); cn.classList.remove('slam'); void cn.offsetWidth; cn.classList.add('slam');
       $('#cdSub').textContent = t > 3000 ? '엎드려서 팔을 편 자세로 준비하세요' : '팔을 편 자세로 얼굴을 보여주세요 (센서 보정 중)';
     }
@@ -1632,6 +1720,7 @@ function finishMe(reason) {
   G.lastSend = Date.now();
   send('done', { gameId: G.id, id: myId, count: G.my, elapsed: G.myElapsed });
   $('#stopBtn').classList.add('hide');
+  if (!isAdmin()) $('.gbottom').classList.add('hide');
   closeL($('#noFace'));
   if (G.mode === 'timed') { showBanner('TIME UP!', '#fff', true); }
   else {
@@ -1860,11 +1949,10 @@ function renderRanking(r) {
   const byTotal = rankBy === 'total';
   const val = x => byTotal ? x.total_reps : x.wins;
   const unit = byTotal ? '회' : '승';
-  const sub = x => byTotal ? `${x.wins}승 ${x.losses}패 · 최고 ${x.best}회` : `${x.losses}패 ${x.draws}무 · 총 ${x.total_reps}회`;
+  const sub = x => byTotal ? `최고 ${x.best}회` : `총 ${x.total_reps}회`;
   const me = r.me;
   $('#rankMe').innerHTML = me
-    ? `<div class="rme"><div><label class="f">내 순위</label><b class="rme-rk">${val(me) > 0 ? me.rk + '위' : '-'}</b><span class="rme-of">/ ${r.players}명</span></div>
-       <div class="rme-v"><b>${val(me)}</b><span>${unit}</span></div></div>`
+    ? `<div class="rme"><div><label class="f">내 순위</label><b class="rme-rk">${val(me) > 0 ? me.rk + '위' : '-'}</b><span class="rme-of">/ ${r.players}명</span></div></div>`
     : '<p class="hint">로그인하면 내 순위가 보여요</p>';
   const top = r.top || [];
   $('#rankList').innerHTML = top.length ? top.map((x, i) => `
@@ -1935,6 +2023,8 @@ async function saveMatch(m) {
 }
 function renderAuth() {
   const on = !!S.user;
+  document.body.classList.toggle('admin', isAdmin());
+  if (!isAdmin()) closeL($('#settings'));
   reveal($('#loginCard'), !on);
   reveal($('#authed'), on);
   if (on) $('#userName').textContent = S.user;
@@ -1984,7 +2074,7 @@ function syncSettingsUI() {
   $('#sHold').value = cfg.hold; $('#vHold').textContent = (+cfg.hold).toFixed(2) + '초';
   lastMeterKey = ''; drawMeter();
 }
-$$('[data-open-settings]').forEach(b => b.onclick = () => { syncSettingsUI(); openL($('#settings')); });
+$$('[data-open-settings]').forEach(b => b.onclick = () => { if (!isAdmin()) return; syncSettingsUI(); openL($('#settings')); });
 $('#closeSettings').onclick = () => closeL($('#settings'));
 $('#settings').onclick = e => { if (e.target.id === 'settings') closeL($('#settings')); };
 $('#sDown').oninput = e => {
@@ -2135,6 +2225,7 @@ $('#permBtn').onclick = () => setupCamera();
     renderPerm();
   });
   joinOnline();
+  loadGlobalCfg();
   initDetector().catch(() => {});
 })();
 </script>
